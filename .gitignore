@@ -1,1 +1,15 @@
-*.csv
+__pycache__/
+*.pyc
+.DS_Store
+
+# Large source data generated from recount3. These are not needed for deployment.
+tcga_luad_counts.csv
+gtex_lung_counts.csv
+tcga_luad_metadata.csv
+gtex_lung_metadata.csv
+final_diagnostic_results.csv
+
+# Keep small demo CSV files available in Streamlit Community Cloud.
+!batch_input_samples.csv
+!random_probability_test_input.csv
+!random_probability_expected_results.csv
