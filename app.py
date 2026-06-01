@@ -6,7 +6,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from model_utils import DEFAULT_RESULT_PATH, run_batch_diagnosis, summarize_results
+from model_utils import DEFAULT_RESULT_PATH, MULTI_MODEL_PATH, run_batch_diagnosis, summarize_results
 
 
 SAMPLE_PATH = Path("batch_input_samples.csv")
@@ -195,7 +195,7 @@ def render_summary_cards(summary: dict[str, float | int]) -> None:
 
 st.markdown('<h1 class="app-title">폐선암 AI 분석 대시보드</h1>', unsafe_allow_html=True)
 st.markdown(
-    '<p class="app-subtitle">유전자 발현 CSV를 업로드해 환자별 폐선암 위험도를 계산합니다.</p>',
+    '<p class="app-subtitle">유전자 발현 CSV를 업로드해 환자별 폐선암 위험도와 모델 간 진단 일치도를 계산합니다.</p>',
     unsafe_allow_html=True,
 )
 st.markdown(
@@ -225,12 +225,13 @@ with left:
 
 with right:
     st.subheader("분석 흐름")
+    model_mode = "RandomForest + XGBoost + SVM + DNN" if MULTI_MODEL_PATH.exists() else "RandomForest"
     st.markdown(
-        """
+        f"""
         1. CSV 파일을 읽고 환자 ID를 분리합니다.
-        2. 학습된 Random Forest 모델이 필요한 유전자 컬럼을 확인합니다.
+        2. 학습된 {model_mode} 모델이 필요한 유전자 컬럼을 확인합니다.
         3. 환자별 정상 확률과 폐선암 확률을 계산합니다.
-        4. 위험도 순으로 결과를 정렬하고 리포트를 생성합니다.
+        4. 다중 모델 파일이 있으면 평균 확률, 모델 간 차이폭, 진단 일치 여부를 함께 계산합니다.
         """
     )
 
