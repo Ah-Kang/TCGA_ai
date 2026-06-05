@@ -8,6 +8,10 @@ gtex_lung_counts.csv
 tcga_luad_metadata.csv
 gtex_lung_metadata.csv
 final_diagnostic_results.csv
+GSE229705_counts-raw.csv
+GSE229705_counts-raw.csv.gz
+GSE81089_readcounts_featurecounts.tsv.gz
+gencode.v44.annotation.gtf.gz
 
 # Keep small demo CSV files available in Streamlit Community Cloud.
 !batch_input_samples.csv

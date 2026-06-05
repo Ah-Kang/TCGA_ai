@@ -1,0 +1,2 @@
+﻿model,accuracy,roc_auc,note
+StackingMeta,1.0,1.0,Meta-model fit/evaluated on out-of-fold base probabilities; use external validation for final evidence.

@@ -6,7 +6,13 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from model_utils import DEFAULT_RESULT_PATH, MULTI_MODEL_PATH, run_batch_diagnosis, summarize_results
+from model_utils import (
+    DEFAULT_RESULT_PATH,
+    MULTI_MODEL_PATH,
+    get_stacking_threshold,
+    run_batch_diagnosis,
+    summarize_results,
+)
 
 
 SAMPLE_PATH = Path("batch_input_samples.csv")
@@ -17,6 +23,7 @@ st.set_page_config(
     page_icon="🧬",
     layout="wide",
 )
+
 
 
 st.markdown(
@@ -149,6 +156,7 @@ def style_risk_rows(row: pd.Series) -> list[str]:
 
 
 def render_summary_cards(summary: dict[str, float | int]) -> None:
+    stacking_threshold = get_stacking_threshold()
     st.markdown(
         f"""
         <div class="summary-grid">
@@ -164,28 +172,28 @@ def render_summary_cards(summary: dict[str, float | int]) -> None:
                     <div class="summary-label">고위험</div>
                     <div class="summary-value">{summary["high_risk"]}명</div>
                 </div>
-                <div class="summary-note">폐선암 확률 70% 이상</div>
+                <div class="summary-note">최종 기준 확률 70% 이상</div>
             </div>
             <div class="summary-card watch">
                 <div>
                     <div class="summary-label">추적관찰</div>
                     <div class="summary-value">{summary["follow_up"]}명</div>
                 </div>
-                <div class="summary-note">폐선암 확률 40~69.9%</div>
+                <div class="summary-note">Stacking 기준 {stacking_threshold:.0f}~69.9%</div>
             </div>
             <div class="summary-card normal">
                 <div>
                     <div class="summary-label">정상 범위</div>
                     <div class="summary-value">{summary["normal"]}명</div>
                 </div>
-                <div class="summary-note">폐선암 확률 40% 미만</div>
+                <div class="summary-note">Stacking 기준 {stacking_threshold:.0f}% 미만</div>
             </div>
             <div class="summary-card average">
                 <div>
-                    <div class="summary-label">평균 폐선암 확률</div>
+                    <div class="summary-label">평균 최종 기준 확률</div>
                     <div class="summary-value">{summary["average_cancer_probability"]:.1f}%</div>
                 </div>
-                <div class="summary-note">전체 샘플 평균값</div>
+                <div class="summary-note">Stacking 앙상블 우선</div>
             </div>
         </div>
         """,
@@ -195,7 +203,7 @@ def render_summary_cards(summary: dict[str, float | int]) -> None:
 
 st.markdown('<h1 class="app-title">폐선암 AI 분석 대시보드</h1>', unsafe_allow_html=True)
 st.markdown(
-    '<p class="app-subtitle">유전자 발현 CSV를 업로드해 환자별 폐선암 위험도와 모델 간 진단 일치도를 계산합니다.</p>',
+    '<p class="app-subtitle">유전자 발현 CSV를 업로드해 환자별 폐선암 위험도와 stacking 앙상블 기준 최종 판정을 계산합니다.</p>',
     unsafe_allow_html=True,
 )
 st.markdown(
@@ -206,11 +214,11 @@ st.markdown(
 left, right = st.columns([1, 1.2], gap="large")
 
 with left:
-    st.subheader("CSV 입력")
+    st.subheader("파일 입력")
     uploaded_file = st.file_uploader(
-        "환자 유전자 발현 CSV",
-        type=["csv"],
-        help="Patient_ID 컬럼이 있으면 환자 식별자로 사용합니다.",
+        "환자 유전자 발현 파일",
+        type=["csv", "txt", "tsv"],
+        help="CSV, TSV, TXT를 지원합니다. gene이 행이고 sample이 열인 표는 자동으로 변환합니다.",
     )
 
     use_sample = st.toggle(
@@ -219,19 +227,27 @@ with left:
         disabled=not SAMPLE_PATH.exists(),
     )
 
-    st.caption("권장 형식: Patient_ID + 모델 학습에 사용된 유전자 발현량 컬럼")
+    log2_transform = st.checkbox(
+        "원시 count 값이면 log2(count + 1) 변환",
+        value=False,
+        disabled=uploaded_file is None,
+        help="학습 데이터는 log2(count + 1)로 변환했습니다. 이미 변환된 값이면 끄세요.",
+    )
+
+    st.caption("권장 형식: Patient_ID + 유전자 발현량 컬럼 또는 gene_id + sample 컬럼")
 
     analyze = st.button("분석 시작", type="primary", width="stretch")
 
 with right:
     st.subheader("분석 흐름")
-    model_mode = "RandomForest + XGBoost + SVM + DNN" if MULTI_MODEL_PATH.exists() else "RandomForest"
+    model_mode = "RandomForest + XGBoost + SVM + DNN, 최종 판정은 stacking 앙상블" if MULTI_MODEL_PATH.exists() else "RandomForest"
     st.markdown(
         f"""
-        1. CSV 파일을 읽고 환자 ID를 분리합니다.
-        2. 학습된 {model_mode} 모델이 필요한 유전자 컬럼을 확인합니다.
-        3. 환자별 정상 확률과 폐선암 확률을 계산합니다.
-        4. 다중 모델 파일이 있으면 평균 확률, 모델 간 차이폭, 진단 일치 여부를 함께 계산합니다.
+        1. CSV/TXT/TSV 파일을 읽고 표 구조를 확인합니다.
+        2. gene이 행이고 sample이 열인 외부 데이터는 자동으로 환자별 행 구조로 변환합니다.
+        3. 학습된 {model_mode} 모델이 필요한 유전자 컬럼을 확인합니다.
+        4. 모델별 확률, 평균 확률, 모델 간 차이폭, 진단 일치 여부를 계산합니다.
+        5. 다중 모델에서는 4개 모델 확률을 입력으로 받는 stacking 앙상블로 최종 판정합니다.
         """
     )
 
@@ -247,7 +263,11 @@ if analyze:
 
     try:
         with st.spinner("AI 분석 중입니다..."):
-            result_df = run_batch_diagnosis(source, output_path=DEFAULT_RESULT_PATH)
+            result_df = run_batch_diagnosis(
+                source,
+                output_path=DEFAULT_RESULT_PATH,
+                log2_transform=bool(uploaded_file is not None and log2_transform),
+            )
         st.session_state["result_df"] = result_df
     except Exception as exc:
         st.error(f"분석 중 문제가 발생했습니다: {exc}")

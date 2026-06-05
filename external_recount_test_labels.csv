@@ -1,0 +1,11 @@
+﻿환자 고유 ID,실제 데이터 출처,실제 라벨,기대 판정 방향
+External_TCGA_LUAD_001,TCGA-LUAD,폐선암,고위험 쪽
+External_TCGA_LUAD_002,TCGA-LUAD,폐선암,고위험 쪽
+External_TCGA_LUAD_003,TCGA-LUAD,폐선암,고위험 쪽
+External_TCGA_LUAD_004,TCGA-LUAD,폐선암,고위험 쪽
+External_TCGA_LUAD_005,TCGA-LUAD,폐선암,고위험 쪽
+External_GTEX_LUNG_001,GTEx-Lung,정상 폐 조직,정상 범위 쪽
+External_GTEX_LUNG_002,GTEx-Lung,정상 폐 조직,정상 범위 쪽
+External_GTEX_LUNG_003,GTEx-Lung,정상 폐 조직,정상 범위 쪽
+External_GTEX_LUNG_004,GTEx-Lung,정상 폐 조직,정상 범위 쪽
+External_GTEX_LUNG_005,GTEx-Lung,정상 폐 조직,정상 범위 쪽

@@ -1,0 +1,9 @@
+{
+  "stacking_cancer_threshold": 22.0,
+  "high_risk_threshold": 70.0,
+  "source": "GSE229705 balanced + GSE81089 balanced external validation",
+  "accuracy": 0.8061,
+  "sensitivity": 0.7755,
+  "specificity": 0.8367,
+  "note": "Re-run this script after adding or refreshing external validation datasets."
+}

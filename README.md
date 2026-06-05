@@ -24,7 +24,7 @@ multimodel_cv_report.csv
 lung_cancer_multimodel.joblib
 ```
 
-`lung_cancer_multimodel.joblib`이 있으면 대시보드는 RandomForest, XGBoost, SVM, DNN의 폐선암 확률을 함께 계산하고, 평균 확률과 모델 간 차이폭 및 진단 일치 여부를 표시합니다. 파일이 없으면 기존 `lung_cancer_diagnostic_model.joblib` 단일 모델로 동작합니다.
+`lung_cancer_multimodel.joblib`이 있으면 대시보드는 RandomForest, XGBoost, SVM, DNN의 폐선암 확률을 함께 계산하고, 평균 확률과 모델 간 차이폭 및 진단 일치 여부를 표시합니다. 새로 학습한 모델 파일에는 4개 모델 확률을 입력으로 받는 stacking meta-model이 포함되며, 최종 판정은 이 stacking 앙상블 확률을 우선 사용합니다. 추적관찰 기준은 `calibration_config.json`의 외부검증 통합 threshold를 사용하고, 현재 기준은 70% 이상 고위험, 22~69.9% 추적관찰, 22% 미만 정상 범위입니다. 파일이 없으면 기존 `lung_cancer_diagnostic_model.joblib` 단일 모델로 동작합니다.
 
 ## Streamlit Community Cloud 배포 파일
 
