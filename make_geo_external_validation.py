@@ -25,6 +25,7 @@ RAW_CSV_PATH = Path("GSE229705_counts-raw.csv")
 GENCODE_GTF_GZ_PATH = Path("gencode.v44.annotation.gtf.gz")
 OUTPUT_INPUT_PATH = Path("geo_gse229705_external_input.csv")
 OUTPUT_LABELS_PATH = Path("geo_gse229705_external_labels.csv")
+OUTPUT_FULL_MATRIX_PATH = Path("geo_gse229705_full_matrix.csv")
 OUTPUT_RESULTS_PATH = Path("geo_gse229705_external_results.csv")
 OUTPUT_METRICS_PATH = Path("geo_gse229705_external_metrics.csv")
 OUTPUT_MISSING_MARKERS_PATH = Path("geo_gse229705_missing_markers.csv")
@@ -94,6 +95,69 @@ def load_gene_symbol_map(selected_genes: list[str]) -> dict[str, str]:
                 break
 
     return gene_symbols
+
+
+def load_gencode_symbol_to_gene_id() -> dict[str, str]:
+    download_file(GENCODE_GTF_URL, GENCODE_GTF_GZ_PATH)
+    symbol_to_gene_id = {}
+
+    with gzip.open(GENCODE_GTF_GZ_PATH, "rt") as gtf:
+        for line in gtf:
+            if line.startswith("#"):
+                continue
+            parts = line.rstrip("\n").split("\t")
+            if len(parts) < 9 or parts[2] != "gene":
+                continue
+
+            attrs = parse_gtf_attributes(parts[8])
+            gene_name = attrs.get("gene_name")
+            gene_id = attrs.get("gene_id")
+            if gene_name and gene_id:
+                symbol_to_gene_id.setdefault(gene_name, gene_id)
+
+    return symbol_to_gene_id
+
+
+def convert_symbol_index_to_ensembl(expression: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    symbol_to_gene_id = load_gencode_symbol_to_gene_id()
+    mapped_index = []
+    missing = []
+    for symbol in expression.index.astype(str):
+        gene_id = symbol_to_gene_id.get(symbol.strip())
+        if gene_id:
+            mapped_index.append(gene_id)
+        else:
+            mapped_index.append(None)
+            missing.append(symbol)
+
+    mapped = expression.copy()
+    mapped.index = mapped_index
+    mapped = mapped.loc[mapped.index.notna()]
+    if mapped.index.duplicated().any():
+        mapped = mapped.groupby(level=0).mean()
+
+    missing_report = pd.DataFrame({"unmapped_gene_symbol": missing})
+    return mapped, missing_report
+
+
+def write_full_patient_matrix(
+    expression_by_gene: pd.DataFrame,
+    labels: pd.DataFrame,
+    output_path: Path,
+    log2_transform: bool = True,
+) -> pd.DataFrame:
+    patient_expression = expression_by_gene.T
+    if log2_transform:
+        patient_expression = np.log2(patient_expression.astype(np.float32).clip(lower=0) + 1)
+    else:
+        patient_expression = patient_expression.astype(np.float32)
+
+    label_ids = labels["환자 고유 ID"].astype(str)
+    patient_expression = patient_expression.loc[patient_expression.index.astype(str).isin(set(label_ids))]
+    patient_expression = patient_expression.loc[label_ids[label_ids.isin(patient_expression.index)]]
+    patient_expression.insert(0, "Patient_ID", patient_expression.index)
+    patient_expression.to_csv(output_path, index=False, encoding="utf-8-sig")
+    return patient_expression
 
 
 def read_geo_counts(path: Path) -> pd.DataFrame:
@@ -227,9 +291,15 @@ def build_validation_input(
     labels = infer_labels(expression.index)
 
     expression, labels = sample_balanced(expression, labels, tumor_count, normal_count)
+    full_counts, _ = convert_symbol_index_to_ensembl(counts)
+    full_expression = full_counts.T
+    full_expression = np.log2(full_expression.astype(np.float32).clip(lower=0) + 1)
+    full_expression = full_expression.loc[expression.index]
+    full_expression.insert(0, "Patient_ID", full_expression.index)
     expression.insert(0, "Patient_ID", expression.index)
 
     expression.to_csv(output_input_path, index=False, encoding="utf-8-sig")
+    full_expression.to_csv(OUTPUT_FULL_MATRIX_PATH, index=False, encoding="utf-8-sig")
     labels.to_csv(output_labels_path, index=False, encoding="utf-8-sig")
     return expression, labels
 
@@ -300,6 +370,7 @@ def main() -> None:
     metrics.to_csv(OUTPUT_METRICS_PATH, index=False, encoding="utf-8-sig")
 
     print(f"앱 입력 CSV 저장: {OUTPUT_INPUT_PATH} ({len(expression)} samples)")
+    print(f"full gene matrix CSV 저장: {OUTPUT_FULL_MATRIX_PATH}")
     print(f"정답 라벨 CSV 저장: {OUTPUT_LABELS_PATH}")
     print(f"외부검증 결과 저장: {OUTPUT_RESULTS_PATH}")
     print(f"외부검증 요약 저장: {OUTPUT_METRICS_PATH}")

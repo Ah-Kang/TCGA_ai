@@ -9,7 +9,11 @@ import streamlit as st
 from model_utils import (
     DEFAULT_RESULT_PATH,
     MULTI_MODEL_PATH,
+    get_calibrated_probability_threshold,
+    get_model_map,
     get_stacking_threshold,
+    is_multi_model_bundle,
+    load_prediction_bundle,
     run_batch_diagnosis,
     summarize_results,
 )
@@ -156,7 +160,10 @@ def style_risk_rows(row: pd.Series) -> list[str]:
 
 
 def render_summary_cards(summary: dict[str, float | int]) -> None:
-    stacking_threshold = get_stacking_threshold()
+    model = load_prediction_bundle()
+    final_threshold = get_calibrated_probability_threshold(model)
+    if final_threshold == 50.0:
+        final_threshold = get_stacking_threshold()
     st.markdown(
         f"""
         <div class="summary-grid">
@@ -172,21 +179,21 @@ def render_summary_cards(summary: dict[str, float | int]) -> None:
                     <div class="summary-label">고위험</div>
                     <div class="summary-value">{summary["high_risk"]}명</div>
                 </div>
-                <div class="summary-note">최종 기준 확률 70% 이상</div>
+                <div class="summary-note">최종 양성 기준 통과 후 70% 이상</div>
             </div>
             <div class="summary-card watch">
                 <div>
                     <div class="summary-label">추적관찰</div>
                     <div class="summary-value">{summary["follow_up"]}명</div>
                 </div>
-                <div class="summary-note">Stacking 기준 {stacking_threshold:.0f}~69.9%</div>
+                <div class="summary-note">최종 기준 {final_threshold:.0f}% 이상</div>
             </div>
             <div class="summary-card normal">
                 <div>
                     <div class="summary-label">정상 범위</div>
                     <div class="summary-value">{summary["normal"]}명</div>
                 </div>
-                <div class="summary-note">Stacking 기준 {stacking_threshold:.0f}% 미만</div>
+                <div class="summary-note">최종 기준 {final_threshold:.0f}% 미만</div>
             </div>
             <div class="summary-card average">
                 <div>
@@ -227,11 +234,20 @@ with left:
         disabled=not SAMPLE_PATH.exists(),
     )
 
-    log2_transform = st.checkbox(
-        "원시 count 값이면 log2(count + 1) 변환",
-        value=False,
+    preprocessing_choice = st.selectbox(
+        "입력값 전처리",
+        options=[
+            "자동 감지",
+            "변환 없음",
+            "log2(count + 1) 강제",
+        ],
+        index=0,
         disabled=uploaded_file is None,
-        help="학습 데이터는 log2(count + 1)로 변환했습니다. 이미 변환된 값이면 끄세요.",
+        help=(
+            "1명 또는 새 RNA expression 파일은 자동 감지를 권장합니다. "
+            "raw count/TPM/FPKM처럼 값이 큰 선형 스케일이면 log2 변환하고, "
+            "이미 log scale처럼 보이면 유지합니다."
+        ),
     )
 
     st.caption("권장 형식: Patient_ID + 유전자 발현량 컬럼 또는 gene_id + sample 컬럼")
@@ -240,14 +256,16 @@ with left:
 
 with right:
     st.subheader("분석 흐름")
-    model_mode = "RandomForest + XGBoost + SVM + DNN, 최종 판정은 stacking 앙상블" if MULTI_MODEL_PATH.exists() else "RandomForest"
+    loaded_model = load_prediction_bundle()
+    model_names = " + ".join(get_model_map(loaded_model))
+    model_mode = f"{model_names}, 최종 판정은 stacking 앙상블" if is_multi_model_bundle(loaded_model) else model_names
     st.markdown(
         f"""
         1. CSV/TXT/TSV 파일을 읽고 표 구조를 확인합니다.
         2. gene이 행이고 sample이 열인 외부 데이터는 자동으로 환자별 행 구조로 변환합니다.
         3. 학습된 {model_mode} 모델이 필요한 유전자 컬럼을 확인합니다.
         4. 모델별 확률, 평균 확률, 모델 간 차이폭, 진단 일치 여부를 계산합니다.
-        5. 다중 모델에서는 4개 모델 확률을 입력으로 받는 stacking 앙상블로 최종 판정합니다.
+        5. 다중 모델에서는 각 모델 확률을 입력으로 받는 stacking 앙상블로 최종 판정합니다.
         """
     )
 
@@ -266,7 +284,11 @@ if analyze:
             result_df = run_batch_diagnosis(
                 source,
                 output_path=DEFAULT_RESULT_PATH,
-                log2_transform=bool(uploaded_file is not None and log2_transform),
+                preprocessing_mode={
+                    "자동 감지": "auto",
+                    "변환 없음": "none",
+                    "log2(count + 1) 강제": "log2",
+                }[preprocessing_choice],
             )
         st.session_state["result_df"] = result_df
     except Exception as exc:

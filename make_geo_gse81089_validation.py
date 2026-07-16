@@ -17,6 +17,7 @@ GSE81089_COUNTS_URL = (
 COUNTS_PATH = Path("GSE81089_readcounts_featurecounts.tsv.gz")
 OUTPUT_INPUT_PATH = Path("geo_gse81089_external_input.csv")
 OUTPUT_LABELS_PATH = Path("geo_gse81089_external_labels.csv")
+OUTPUT_FULL_MATRIX_PATH = Path("geo_gse81089_full_matrix.csv")
 OUTPUT_RESULTS_PATH = Path("geo_gse81089_external_results.csv")
 OUTPUT_METRICS_PATH = Path("geo_gse81089_external_metrics.csv")
 OUTPUT_MISSING_MARKERS_PATH = Path("geo_gse81089_missing_markers.csv")
@@ -130,9 +131,14 @@ def build_validation_input(
     labels = infer_labels(expression.index)
 
     expression, labels = sample_balanced(expression, labels, tumor_count, normal_count)
+    full_expression = counts.T
+    full_expression = np.log2(full_expression.astype(np.float32).clip(lower=0) + 1)
+    full_expression = full_expression.loc[expression.index]
+    full_expression.insert(0, "Patient_ID", full_expression.index)
     expression.insert(0, "Patient_ID", expression.index)
 
     expression.to_csv(output_input_path, index=False, encoding="utf-8-sig")
+    full_expression.to_csv(OUTPUT_FULL_MATRIX_PATH, index=False, encoding="utf-8-sig")
     labels.to_csv(output_labels_path, index=False, encoding="utf-8-sig")
     return expression, labels
 
@@ -198,6 +204,7 @@ def main() -> None:
     metrics.to_csv(OUTPUT_METRICS_PATH, index=False, encoding="utf-8-sig")
 
     print(f"앱 입력 CSV 저장: {OUTPUT_INPUT_PATH} ({len(expression)} samples)")
+    print(f"full gene matrix CSV 저장: {OUTPUT_FULL_MATRIX_PATH}")
     print(f"정답 라벨 CSV 저장: {OUTPUT_LABELS_PATH}")
     print(f"외부검증 결과 저장: {OUTPUT_RESULTS_PATH}")
     print(f"외부검증 요약 저장: {OUTPUT_METRICS_PATH}")

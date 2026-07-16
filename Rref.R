@@ -19,6 +19,10 @@ assay(rse_luad, "counts") <- transform_counts(rse_luad)
 
 proj_lung <- subset(human_projects, project == "LUNG" & file_source == "gtex")
 rse_lung <- create_rse(proj_lung)
+
+# QC 탈락 샘플(EXCLUDE) 제거
+rse_lung <- rse_lung[, colData(rse_lung)$gtex.smafrze == "RNASEQ"]
+
 assay(rse_lung, "counts") <- transform_counts(rse_lung)
 
 write.csv(assay(rse_luad, "counts"), "tcga_luad_counts.csv")

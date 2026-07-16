@@ -1,0 +1,84 @@
+{
+  "datasets": {
+    "GSE229705": {
+      "input": "geo_gse229705_external_input.csv",
+      "labels": "geo_gse229705_external_labels.csv",
+      "positive_pattern": "폐선암|종양"
+    },
+    "GSE229705_FULL": {
+      "input": "geo_gse229705_full_matrix.csv",
+      "labels": "geo_gse229705_external_labels.csv",
+      "positive_pattern": "폐선암|종양"
+    },
+    "GSE81089": {
+      "input": "geo_gse81089_external_input.csv",
+      "labels": "geo_gse81089_external_labels.csv",
+      "positive_pattern": "폐선암|종양"
+    },
+    "GSE81089_FULL": {
+      "input": "geo_gse81089_full_matrix.csv",
+      "labels": "geo_gse81089_external_labels.csv",
+      "positive_pattern": "폐선암|종양"
+    },
+    "GSE40419": {
+      "input": "geo_gse40419_external_input.csv",
+      "labels": "geo_gse40419_external_labels.csv",
+      "positive_pattern": "폐선암|종양"
+    },
+    "GSE40419_FULL": {
+      "input": "geo_gse40419_full_matrix.csv",
+      "labels": "geo_gse40419_external_labels.csv",
+      "positive_pattern": "폐선암|종양"
+    },
+    "GSE37764": {
+      "input": "geo_gse37764_external_input.csv",
+      "labels": "geo_gse37764_external_labels.csv",
+      "positive_pattern": "폐선암|종양"
+    },
+    "GSE37764_FULL": {
+      "input": "geo_gse37764_full_matrix.csv",
+      "labels": "geo_gse37764_external_labels.csv",
+      "positive_pattern": "폐선암|종양"
+    },
+    "GSE159857_LUAD": {
+      "input": "geo_gse159857_luad_external_input.csv",
+      "labels": "geo_gse159857_luad_external_labels.csv",
+      "positive_pattern": "폐선암|종양"
+    },
+    "GSE159857_LUAD_FULL": {
+      "input": "geo_gse159857_luad_full_matrix.csv",
+      "labels": "geo_gse159857_luad_external_labels.csv",
+      "positive_pattern": "폐선암|종양"
+    },
+    "GSE86958": {
+      "input": "geo_gse86958_external_input.csv",
+      "labels": "geo_gse86958_external_labels.csv",
+      "positive_pattern": "폐선암|종양"
+    },
+    "GSE86958_FULL": {
+      "input": "geo_gse86958_full_matrix.csv",
+      "labels": "geo_gse86958_external_labels.csv",
+      "positive_pattern": "폐선암|종양"
+    },
+    "COMBINED_80_20_TRAIN": {
+      "input": "combined_80_20_train_matrix.csv",
+      "labels": "combined_80_20_train_labels.csv",
+      "positive_pattern": "폐선암|종양"
+    },
+    "COMBINED_80_20_VALIDATION": {
+      "input": "combined_80_20_validation_matrix.csv",
+      "labels": "combined_80_20_validation_labels.csv",
+      "positive_pattern": "폐선암|종양"
+    },
+    "GSE198288_BLIND_FULL": {
+      "input": "geo_gse198288_blind_full_matrix.csv",
+      "labels": "geo_gse198288_blind_labels.csv",
+      "positive_pattern": "폐선암|종양"
+    },
+    "GSE140343_FULL": {
+      "input": "geo_gse140343_full_matrix.csv",
+      "labels": "geo_gse140343_labels.csv",
+      "positive_pattern": "폐선암|종양"
+    }
+  }
+}

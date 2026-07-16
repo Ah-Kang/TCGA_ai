@@ -8,11 +8,18 @@ from typing import BinaryIO
 import joblib
 import numpy as np
 import pandas as pd
-from sklearn.base import BaseEstimator, TransformerMixin
+from numpy.lib.stride_tricks import sliding_window_view
+from sklearn.base import BaseEstimator, ClassifierMixin, TransformerMixin
+from sklearn.linear_model import LogisticRegression
 
 
 MODEL_PATH = Path("lung_cancer_diagnostic_model.joblib")
 MULTI_MODEL_PATH = Path("lung_cancer_multimodel.joblib")
+PREFERRED_MULTI_MODEL_PATHS = (
+    Path("lung_cancer_multimodel_combined_80_20_platt_calibrated.joblib"),
+    Path("lung_cancer_multimodel_full_matrix_stable50_calibrated_dev.joblib"),
+    MULTI_MODEL_PATH,
+)
 DEFAULT_RESULT_PATH = Path("final_diagnostic_results.csv")
 CALIBRATION_CONFIG_PATH = Path("calibration_config.json")
 ENSEMBLE_MODEL_NAMES = ("RandomForest", "SVM")
@@ -39,46 +46,398 @@ ANNOTATION_COLUMN_KEYWORDS = (
     "strand",
     "description",
 )
+DEFAULT_HOUSEKEEPING_GENE_SYMBOLS = frozenset(
+    {
+        "ACTB",
+        "B2M",
+        "EEF1A1",
+        "GAPDH",
+        "GUSB",
+        "HMBS",
+        "HPRT1",
+        "PGK1",
+        "POLR2A",
+        "PPIA",
+        "RPL13A",
+        "RPL19",
+        "RPL32",
+        "RPLP0",
+        "RPS18",
+        "RPS27A",
+        "SDHA",
+        "TBP",
+        "TFRC",
+        "TUBA1B",
+        "TUBB",
+        "UBC",
+        "YWHAZ",
+    }
+)
+DEFAULT_HOUSEKEEPING_GENE_IDS = frozenset(
+    {
+        "ENSG00000072274",
+        "ENSG00000073578",
+        "ENSG00000075624",
+        "ENSG00000089157",
+        "ENSG00000102144",
+        "ENSG00000108298",
+        "ENSG00000111640",
+        "ENSG00000112592",
+        "ENSG00000123416",
+        "ENSG00000142541",
+        "ENSG00000143947",
+        "ENSG00000144713",
+        "ENSG00000150991",
+        "ENSG00000156508",
+        "ENSG00000164924",
+        "ENSG00000165704",
+        "ENSG00000166710",
+        "ENSG00000169919",
+        "ENSG00000181222",
+        "ENSG00000196230",
+        "ENSG00000196262",
+        "ENSG00000231500",
+        "ENSG00000256269",
+    }
+)
+
+
+def gene_id_without_version(gene_id: object) -> str:
+    return str(gene_id).strip().split(".", maxsplit=1)[0]
+
+
+def is_housekeeping_gene(gene: object) -> bool:
+    gene_text = str(gene).strip()
+    return (
+        gene_text.upper() in DEFAULT_HOUSEKEEPING_GENE_SYMBOLS
+        or gene_id_without_version(gene_text) in DEFAULT_HOUSEKEEPING_GENE_IDS
+    )
+
+
+class SampleRankTransformer(BaseEstimator, TransformerMixin):
+    def __init__(self, output_range: tuple[float, float] = (0.0, 1.0)):
+        self.output_range = output_range
+        self.feature_names_in_ = []
+
+    def fit(self, X, y=None):
+        self.feature_names_in_ = [str(column) for column in X.columns]
+        return self
+
+    def transform(self, X):
+        numeric = X.apply(pd.to_numeric, errors="coerce").fillna(0)
+        ranks = numeric.rank(axis=1, method="average", pct=True)
+        low, high = self.output_range
+        scaled = low + ranks * (high - low)
+        return pd.DataFrame(scaled, index=X.index, columns=X.columns)
+
+
+class BatchGeneZScoreTransformer(BaseEstimator, TransformerMixin):
+    def __init__(self, clip_value: float = 5.0):
+        self.clip_value = clip_value
+        self.feature_names_in_ = []
+
+    def fit(self, X, y=None):
+        self.feature_names_in_ = [str(column) for column in X.columns]
+        return self
+
+    def transform(self, X):
+        numeric = X.apply(pd.to_numeric, errors="coerce").fillna(0)
+        means = numeric.mean(axis=0)
+        stds = numeric.std(axis=0).replace(0, 1.0)
+        scaled = (numeric - means) / stds
+        if self.clip_value is not None:
+            scaled = scaled.clip(lower=-self.clip_value, upper=self.clip_value)
+        return pd.DataFrame(scaled, index=X.index, columns=X.columns)
+
+
+class ConvolutionalFeatureClassifier(BaseEstimator, ClassifierMixin):
+    def __init__(
+        self,
+        kernel_sizes: tuple[int, ...] = (3, 5, 7),
+        n_filters_per_kernel: int = 16,
+        C: float = 1.0,
+        max_iter: int = 1000,
+        random_state: int = 42,
+    ):
+        self.kernel_sizes = kernel_sizes
+        self.n_filters_per_kernel = n_filters_per_kernel
+        self.C = C
+        self.max_iter = max_iter
+        self.random_state = random_state
+
+    def fit(self, X, y):
+        x_array = self._as_numeric_array(X)
+        self.feature_names_in_ = [str(column) for column in getattr(X, "columns", range(x_array.shape[1]))]
+        self.mean_ = x_array.mean(axis=0)
+        self.scale_ = x_array.std(axis=0)
+        self.scale_[self.scale_ == 0] = 1.0
+
+        rng = np.random.default_rng(self.random_state)
+        self.filters_ = {}
+        self.biases_ = {}
+        for kernel_size in self.kernel_sizes:
+            if kernel_size > x_array.shape[1]:
+                continue
+            filters = rng.normal(0, 1 / np.sqrt(kernel_size), size=(self.n_filters_per_kernel, kernel_size))
+            self.filters_[int(kernel_size)] = filters
+            self.biases_[int(kernel_size)] = rng.normal(0, 0.05, size=self.n_filters_per_kernel)
+
+        feature_matrix = self._extract_features(x_array)
+        self.classifier_ = LogisticRegression(
+            C=self.C,
+            class_weight="balanced",
+            max_iter=self.max_iter,
+            random_state=self.random_state,
+        )
+        self.classifier_.fit(feature_matrix, y)
+        self.classes_ = self.classifier_.classes_
+        return self
+
+    def predict(self, X):
+        return self.classifier_.predict(self._extract_features(self._as_numeric_array(X)))
+
+    def predict_proba(self, X):
+        return self.classifier_.predict_proba(self._extract_features(self._as_numeric_array(X)))
+
+    def _as_numeric_array(self, X) -> np.ndarray:
+        if isinstance(X, pd.DataFrame):
+            numeric = X.apply(pd.to_numeric, errors="coerce").fillna(0)
+            return numeric.to_numpy(dtype=np.float32)
+        return np.asarray(X, dtype=np.float32)
+
+    def _scale(self, x_array: np.ndarray) -> np.ndarray:
+        return (x_array - self.mean_) / self.scale_
+
+    def _extract_features(self, x_array: np.ndarray) -> np.ndarray:
+        scaled = self._scale(x_array)
+        feature_parts = [scaled.mean(axis=1, keepdims=True), scaled.std(axis=1, keepdims=True)]
+        for kernel_size, filters in self.filters_.items():
+            windows = sliding_window_view(scaled, window_shape=kernel_size, axis=1)
+            activations = np.tensordot(windows, filters.T, axes=([2], [0])) + self.biases_[kernel_size]
+            activations = np.maximum(activations, 0)
+            feature_parts.append(activations.max(axis=1))
+            feature_parts.append(activations.mean(axis=1))
+        return np.concatenate(feature_parts, axis=1)
+
+
+class AttentionFeatureClassifier(BaseEstimator, ClassifierMixin):
+    def __init__(
+        self,
+        n_heads: int = 4,
+        projection_dim: int = 8,
+        C: float = 1.0,
+        max_iter: int = 1000,
+        random_state: int = 42,
+    ):
+        self.n_heads = n_heads
+        self.projection_dim = projection_dim
+        self.C = C
+        self.max_iter = max_iter
+        self.random_state = random_state
+
+    def fit(self, X, y):
+        x_array = self._as_numeric_array(X)
+        self.feature_names_in_ = [str(column) for column in getattr(X, "columns", range(x_array.shape[1]))]
+        self.mean_ = x_array.mean(axis=0)
+        self.scale_ = x_array.std(axis=0)
+        self.scale_[self.scale_ == 0] = 1.0
+
+        rng = np.random.default_rng(self.random_state)
+        feature_count = x_array.shape[1]
+        self.value_scale_ = rng.normal(0, 1, size=(self.projection_dim,))
+        positions = np.arange(feature_count, dtype=np.float32)[:, None]
+        frequencies = np.exp(
+            np.arange(self.projection_dim, dtype=np.float32)
+            * (-np.log(10000.0) / max(self.projection_dim - 1, 1))
+        )
+        self.position_embedding_ = np.sin(positions * frequencies)
+        self.query_weights_ = rng.normal(
+            0,
+            1 / np.sqrt(self.projection_dim),
+            size=(self.n_heads, self.projection_dim, self.projection_dim),
+        )
+        self.key_weights_ = rng.normal(
+            0,
+            1 / np.sqrt(self.projection_dim),
+            size=(self.n_heads, self.projection_dim, self.projection_dim),
+        )
+        self.value_weights_ = rng.normal(
+            0,
+            1 / np.sqrt(self.projection_dim),
+            size=(self.n_heads, self.projection_dim, self.projection_dim),
+        )
+
+        feature_matrix = self._extract_features(x_array)
+        self.classifier_ = LogisticRegression(
+            C=self.C,
+            class_weight="balanced",
+            max_iter=self.max_iter,
+            random_state=self.random_state,
+        )
+        self.classifier_.fit(feature_matrix, y)
+        self.classes_ = self.classifier_.classes_
+        return self
+
+    def predict(self, X):
+        return self.classifier_.predict(self._extract_features(self._as_numeric_array(X)))
+
+    def predict_proba(self, X):
+        return self.classifier_.predict_proba(self._extract_features(self._as_numeric_array(X)))
+
+    def _as_numeric_array(self, X) -> np.ndarray:
+        if isinstance(X, pd.DataFrame):
+            numeric = X.apply(pd.to_numeric, errors="coerce").fillna(0)
+            return numeric.to_numpy(dtype=np.float32)
+        return np.asarray(X, dtype=np.float32)
+
+    def _scale(self, x_array: np.ndarray) -> np.ndarray:
+        return (x_array - self.mean_) / self.scale_
+
+    def _extract_features(self, x_array: np.ndarray) -> np.ndarray:
+        scaled = self._scale(x_array)
+        tokens = scaled[:, :, None] * self.value_scale_[None, None, :] + self.position_embedding_[None, :, :]
+        feature_parts = [scaled.mean(axis=1, keepdims=True), scaled.std(axis=1, keepdims=True)]
+        for head_index in range(self.n_heads):
+            query = tokens @ self.query_weights_[head_index]
+            key = tokens @ self.key_weights_[head_index]
+            value = tokens @ self.value_weights_[head_index]
+            scores = (query @ np.swapaxes(key, 1, 2)) / np.sqrt(self.projection_dim)
+            scores -= scores.max(axis=-1, keepdims=True)
+            attention = np.exp(scores)
+            attention /= attention.sum(axis=-1, keepdims=True)
+            context = attention @ value
+            feature_parts.append(context.mean(axis=1))
+            feature_parts.append(context.max(axis=1))
+            feature_parts.append(attention.mean(axis=1))
+        return np.concatenate(feature_parts, axis=1)
+
+
+class PlattProbabilityCalibrator(BaseEstimator):
+    def __init__(self):
+        self.model_ = LogisticRegression(max_iter=1000, random_state=42)
+
+    def fit(self, probabilities, y):
+        probability_array = np.asarray(probabilities, dtype=float).reshape(-1, 1)
+        self.model_.fit(probability_array, y)
+        return self
+
+    def predict(self, probabilities):
+        probability_array = np.asarray(probabilities, dtype=float).reshape(-1, 1)
+        return self.model_.predict_proba(probability_array)[:, 1]
 
 
 class FastBioPipelineTransformer(BaseEstimator, TransformerMixin):
-    def __init__(self, n_markers: int = 15):
+    def __init__(
+        self,
+        n_markers: int = 25,
+        score_method: str = "effect_size",
+        exclude_housekeeping: bool = True,
+        min_mean_expression: float = 1.0,
+        max_tiny_fraction: float = 0.3,
+        min_cohort_direction_fraction: float = 0.6,
+    ):
         self.n_markers = n_markers
+        self.score_method = score_method
+        self.exclude_housekeeping = exclude_housekeeping
+        self.min_mean_expression = min_mean_expression
+        self.max_tiny_fraction = max_tiny_fraction
+        self.min_cohort_direction_fraction = min_cohort_direction_fraction
         self.selected_features_ = []
 
-    def fit(self, X, y):
-        x_matrix = X.values
+    def fit(self, X, y, sample_groups=None):
+        x_matrix = X.apply(pd.to_numeric, errors="coerce").fillna(0).to_numpy(dtype=np.float32)
         cancer_mask = (y == 1).values
         normal_mask = (y == 0).values
 
         mean_cancer = x_matrix[cancer_mask].mean(axis=0)
         mean_normal = x_matrix[normal_mask].mean(axis=0)
 
-        fold_changes = mean_cancer - mean_normal
+        differences = mean_cancer - mean_normal
+        if self.score_method == "difference":
+            scores = differences
+        elif self.score_method == "effect_size":
+            std_cancer = x_matrix[cancer_mask].std(axis=0)
+            std_normal = x_matrix[normal_mask].std(axis=0)
+            pooled_std = np.sqrt((np.square(std_cancer) + np.square(std_normal)) / 2)
+            scores = differences / (pooled_std + 1e-6)
+        else:
+            raise ValueError(f"Unknown score_method: {self.score_method}")
+
         gene_names = X.columns
-        sorted_indices = np.argsort(fold_changes)
+        candidate_mask = np.ones(len(gene_names), dtype=bool)
+        if self.exclude_housekeeping:
+            candidate_mask &= ~np.array([is_housekeeping_gene(gene) for gene in gene_names])
+        if self.min_mean_expression is not None:
+            candidate_mask &= x_matrix.mean(axis=0) >= self.min_mean_expression
+        if self.max_tiny_fraction is not None:
+            candidate_mask &= (x_matrix < 0.1).mean(axis=0) <= self.max_tiny_fraction
+        if sample_groups is not None and self.min_cohort_direction_fraction is not None:
+            candidate_mask &= self._cohort_direction_mask(x_matrix, y, scores, sample_groups)
+
+        candidate_indices = np.flatnonzero(candidate_mask & np.isfinite(scores))
+        if len(candidate_indices) < self.n_markers * 2:
+            raise ValueError("Not enough eligible genes to select markers.")
+
+        sorted_indices = candidate_indices[np.argsort(scores[candidate_indices])]
 
         down_genes = gene_names[sorted_indices[: self.n_markers]].tolist()
         up_genes = gene_names[sorted_indices[-self.n_markers :]].tolist()
 
-        self.selected_features_ = list(set(up_genes + down_genes))
+        self.selected_features_ = down_genes + [gene for gene in reversed(up_genes) if gene not in down_genes]
         return self
 
     def transform(self, X):
         return X[self.selected_features_]
+
+    def _cohort_direction_mask(self, x_matrix, y, scores, sample_groups):
+        y_values = pd.Series(y).reset_index(drop=True)
+        groups = pd.Series(sample_groups).reset_index(drop=True).astype(str)
+        valid_group_count = 0
+        same_direction_count = np.zeros(x_matrix.shape[1], dtype=np.int32)
+        overall_direction = np.sign(scores)
+
+        for group_name in groups.dropna().unique():
+            group_mask = groups.eq(group_name).to_numpy()
+            group_y = y_values[group_mask]
+            if group_y.nunique() < 2:
+                continue
+
+            group_matrix = x_matrix[group_mask]
+            group_cancer = group_y.eq(1).to_numpy()
+            group_normal = group_y.eq(0).to_numpy()
+            group_difference = group_matrix[group_cancer].mean(axis=0) - group_matrix[group_normal].mean(axis=0)
+            same_direction_count += np.sign(group_difference) == overall_direction
+            valid_group_count += 1
+
+        if valid_group_count == 0:
+            return np.ones(x_matrix.shape[1], dtype=bool)
+
+        return (same_direction_count / valid_group_count) >= self.min_cohort_direction_fraction
 
 
 def load_model(model_path: Path = MODEL_PATH):
     if not model_path.exists():
         raise FileNotFoundError(f"Model file not found: {model_path}")
     sys.modules["__main__"].FastBioPipelineTransformer = FastBioPipelineTransformer
+    sys.modules["__main__"].SampleRankTransformer = SampleRankTransformer
+    sys.modules["__main__"].BatchGeneZScoreTransformer = BatchGeneZScoreTransformer
+    sys.modules["__main__"].ConvolutionalFeatureClassifier = ConvolutionalFeatureClassifier
+    sys.modules["__main__"].AttentionFeatureClassifier = AttentionFeatureClassifier
+    sys.modules["__main__"].PlattProbabilityCalibrator = PlattProbabilityCalibrator
     return joblib.load(model_path)
 
 
 def load_prediction_bundle():
-    if MULTI_MODEL_PATH.exists():
+    for model_path in PREFERRED_MULTI_MODEL_PATHS:
+        if not model_path.exists():
+            continue
         sys.modules["__main__"].FastBioPipelineTransformer = FastBioPipelineTransformer
-        return joblib.load(MULTI_MODEL_PATH)
+        sys.modules["__main__"].SampleRankTransformer = SampleRankTransformer
+        sys.modules["__main__"].BatchGeneZScoreTransformer = BatchGeneZScoreTransformer
+        sys.modules["__main__"].ConvolutionalFeatureClassifier = ConvolutionalFeatureClassifier
+        sys.modules["__main__"].AttentionFeatureClassifier = AttentionFeatureClassifier
+        sys.modules["__main__"].PlattProbabilityCalibrator = PlattProbabilityCalibrator
+        return joblib.load(model_path)
     return load_model()
 
 
@@ -102,6 +461,18 @@ def get_meta_features(model) -> list[str]:
     if is_multi_model_bundle(model):
         return model.get("meta_features", [])
     return []
+
+
+def get_probability_calibrator(model):
+    if is_multi_model_bundle(model):
+        return model.get("probability_calibrator")
+    return None
+
+
+def get_calibrated_probability_threshold(model) -> float:
+    if is_multi_model_bundle(model):
+        return float(model.get("calibrated_probability_threshold", 50.0))
+    return 50.0
 
 
 def get_selected_features(model) -> list[str]:
@@ -195,6 +566,32 @@ def align_feature_columns(features: pd.DataFrame, selected: list[str]) -> pd.Dat
     return features.rename(columns=rename_map)
 
 
+def infer_log2_needed(features: pd.DataFrame) -> tuple[bool, dict[str, float | str]]:
+    numeric = features.apply(pd.to_numeric, errors="coerce")
+    values = numeric.to_numpy(dtype=float).ravel()
+    values = values[np.isfinite(values)]
+    if values.size == 0:
+        return False, {
+            "expression_scale": "unknown",
+            "expression_max": float("nan"),
+            "expression_p95": float("nan"),
+            "expression_median": float("nan"),
+        }
+
+    maximum = float(np.max(values))
+    percentile_95 = float(np.percentile(values, 95))
+    median = float(np.median(values))
+    minimum = float(np.min(values))
+    looks_raw_or_linear = minimum >= 0 and (maximum > 50 or percentile_95 > 30 or median > 20)
+    scale = "raw_or_linear_expression" if looks_raw_or_linear else "log_like_expression"
+    return looks_raw_or_linear, {
+        "expression_scale": scale,
+        "expression_max": round(maximum, 4),
+        "expression_p95": round(percentile_95, 4),
+        "expression_median": round(median, 4),
+    }
+
+
 def read_patient_csv(
     uploaded_file: str | Path | BinaryIO,
     log2_transform: bool = False,
@@ -217,7 +614,12 @@ def read_patient_csv(
     return df
 
 
-def prepare_features(df: pd.DataFrame, model) -> tuple[pd.Series, pd.DataFrame]:
+def prepare_features(
+    df: pd.DataFrame,
+    model,
+    preprocessing_mode: str = "none",
+    return_report: bool = False,
+) -> tuple[pd.Series, pd.DataFrame] | tuple[pd.Series, pd.DataFrame, dict[str, object]]:
     if "Patient_ID" in df.columns:
         patient_ids = df["Patient_ID"].astype(str)
         features = df.drop(columns=["Patient_ID"])
@@ -230,6 +632,7 @@ def prepare_features(df: pd.DataFrame, model) -> tuple[pd.Series, pd.DataFrame]:
 
     selected = get_selected_features(model)
     features = align_feature_columns(features, selected)
+    matched_count = sum(gene in features.columns for gene in selected)
     missing = [gene for gene in selected if gene not in features.columns]
     if missing:
         preview = ", ".join(missing[:5])
@@ -245,6 +648,31 @@ def prepare_features(df: pd.DataFrame, model) -> tuple[pd.Series, pd.DataFrame]:
         )
 
     features = features.apply(pd.to_numeric, errors="coerce").fillna(0)
+    features = features[selected]
+    log2_needed, scale_report = infer_log2_needed(features)
+    applied_preprocessing = "none"
+    if preprocessing_mode == "auto":
+        if log2_needed:
+            features = np.log2(features.clip(lower=0) + 1)
+            applied_preprocessing = "auto_log2"
+        else:
+            applied_preprocessing = "auto_none"
+    elif preprocessing_mode == "log2":
+        features = np.log2(features.clip(lower=0) + 1)
+        applied_preprocessing = "forced_log2"
+    elif preprocessing_mode != "none":
+        raise ValueError("preprocessing_mode은 none, auto, log2 중 하나여야 합니다.")
+
+    report = {
+        "preprocessing_mode": preprocessing_mode,
+        "applied_preprocessing": applied_preprocessing,
+        "matched_marker_count": int(matched_count),
+        "missing_marker_count": int(len(missing)),
+        "required_marker_count": int(len(selected)),
+        **scale_report,
+    }
+    if return_report:
+        return patient_ids, features, report
     return patient_ids, features
 
 
@@ -283,6 +711,8 @@ def classify_stacking_risk(cancer_probability: float) -> str:
 
 
 def get_final_probability_column(result: pd.DataFrame) -> str:
+    if "Calibrated Stacking 폐선암 확률 (%)" in result:
+        return "Calibrated Stacking 폐선암 확률 (%)"
     if "Stacking 앙상블 폐선암 확률 (%)" in result:
         return "Stacking 앙상블 폐선암 확률 (%)"
     if "RF-SVM 앙상블 폐선암 확률 (%)" in result:
@@ -322,6 +752,17 @@ def predict_cancer_probabilities(model, features: pd.DataFrame) -> pd.DataFrame:
             100 - result["Stacking 앙상블 폐선암 확률 (%)"],
             1,
         )
+        calibrator = get_probability_calibrator(model)
+        if calibrator is not None:
+            calibrated_probabilities = calibrator.predict(meta_probabilities)
+            result["Calibrated Stacking 폐선암 확률 (%)"] = np.round(
+                calibrated_probabilities * 100,
+                1,
+            )
+            result["Calibrated Stacking 정상 확률 (%)"] = np.round(
+                100 - result["Calibrated Stacking 폐선암 확률 (%)"],
+                1,
+            )
 
     ensemble_probability_cols = [
         f"{name} 폐선암 확률 (%)"
@@ -355,15 +796,28 @@ def run_batch_diagnosis(
     uploaded_file: str | Path | BinaryIO,
     output_path: Path | None = DEFAULT_RESULT_PATH,
     log2_transform: bool = False,
+    preprocessing_mode: str = "none",
 ) -> pd.DataFrame:
     model = load_prediction_bundle()
-    df = read_patient_csv(uploaded_file, log2_transform=log2_transform)
-    patient_ids, features = prepare_features(df, model)
+    df = read_patient_csv(uploaded_file, log2_transform=False)
+    effective_preprocessing_mode = "log2" if log2_transform else preprocessing_mode
+    patient_ids, features, preprocessing_report = prepare_features(
+        df,
+        model,
+        preprocessing_mode=effective_preprocessing_mode,
+        return_report=True,
+    )
 
     probability_df = predict_cancer_probabilities(model, features)
     rows = []
     for idx, probability_row in probability_df.iterrows():
-        if "Stacking 앙상블 폐선암 확률 (%)" in probability_row:
+        if "Calibrated Stacking 폐선암 확률 (%)" in probability_row:
+            cancer_probability = probability_row["Calibrated Stacking 폐선암 확률 (%)"]
+            final_status = classify_probability_with_threshold(
+                cancer_probability,
+                get_calibrated_probability_threshold(model),
+            )
+        elif "Stacking 앙상블 폐선암 확률 (%)" in probability_row:
             cancer_probability = probability_row["Stacking 앙상블 폐선암 확률 (%)"]
             final_status = classify_stacking_risk(cancer_probability)
         elif "RF-SVM 앙상블 폐선암 확률 (%)" in probability_row:
@@ -378,6 +832,11 @@ def run_batch_diagnosis(
         row = {
             "환자 고유 ID": patient_ids.iloc[idx],
             **probability_row.to_dict(),
+            "입력 전처리": preprocessing_report["applied_preprocessing"],
+            "입력 스케일 추정": preprocessing_report["expression_scale"],
+            "marker 매칭 수": preprocessing_report["matched_marker_count"],
+            "marker 누락 수": preprocessing_report["missing_marker_count"],
+            "입력값 p95": preprocessing_report["expression_p95"],
             "AI 최종 판정": final_status,
         }
         rows.append(row)
@@ -393,6 +852,14 @@ def run_batch_diagnosis(
         result.to_csv(output_path, index=False, encoding="utf-8-sig")
 
     return result
+
+
+def classify_probability_with_threshold(cancer_probability: float, threshold: float) -> str:
+    if cancer_probability < threshold:
+        return "정상 범위"
+    if cancer_probability >= HIGH_RISK_THRESHOLD:
+        return "고위험 (정밀검사 요망)"
+    return "추적관찰 필요"
 
 
 def summarize_results(result: pd.DataFrame) -> dict[str, float | int]:

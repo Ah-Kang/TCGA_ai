@@ -15,7 +15,12 @@ from sklearn.pipeline import Pipeline, make_pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVC
 
-from model_utils import FastBioPipelineTransformer, MULTI_MODEL_PATH
+from model_utils import (
+    AttentionFeatureClassifier,
+    ConvolutionalFeatureClassifier,
+    FastBioPipelineTransformer,
+    MULTI_MODEL_PATH,
+)
 
 
 TCGA_COUNTS_PATH = Path("tcga_luad_counts.csv")
@@ -53,13 +58,13 @@ def build_models() -> dict[str, Pipeline]:
     return {
         "RandomForest": Pipeline(
             [
-                ("bio_selector", FastBioPipelineTransformer(n_markers=15)),
+                ("bio_selector", FastBioPipelineTransformer(n_markers=25)),
                 ("classifier", RandomForestClassifier(n_estimators=100, random_state=42, n_jobs=-1)),
             ]
         ),
         "XGBoost": Pipeline(
             [
-                ("bio_selector", FastBioPipelineTransformer(n_markers=15)),
+                ("bio_selector", FastBioPipelineTransformer(n_markers=25)),
                 (
                     "classifier",
                     XGBClassifier(
@@ -77,7 +82,7 @@ def build_models() -> dict[str, Pipeline]:
         ),
         "SVM": Pipeline(
             [
-                ("bio_selector", FastBioPipelineTransformer(n_markers=15)),
+                ("bio_selector", FastBioPipelineTransformer(n_markers=25)),
                 (
                     "classifier",
                     make_pipeline(
@@ -89,7 +94,7 @@ def build_models() -> dict[str, Pipeline]:
         ),
         "DNN": Pipeline(
             [
-                ("bio_selector", FastBioPipelineTransformer(n_markers=15)),
+                ("bio_selector", FastBioPipelineTransformer(n_markers=25)),
                 (
                     "classifier",
                     make_pipeline(
@@ -106,6 +111,18 @@ def build_models() -> dict[str, Pipeline]:
                         ),
                     ),
                 ),
+            ]
+        ),
+        "CNN": Pipeline(
+            [
+                ("bio_selector", FastBioPipelineTransformer(n_markers=25)),
+                ("classifier", ConvolutionalFeatureClassifier(random_state=42)),
+            ]
+        ),
+        "Transformer": Pipeline(
+            [
+                ("bio_selector", FastBioPipelineTransformer(n_markers=25)),
+                ("classifier", AttentionFeatureClassifier(random_state=42)),
             ]
         ),
     }
@@ -200,7 +217,8 @@ def train_final_bundle(x_log: pd.DataFrame, y: pd.Series, groups: list[str]) -> 
         "final_decision": "stacking_meta_model",
         "label_map": {0: "normal", 1: "lung_adenocarcinoma"},
         "notes": (
-            "RandomForest, XGBoost, SVM, DNN-style MLP trained with the same marker selection logic. "
+            "RandomForest, XGBoost, SVM, DNN-style MLP, CNN-style convolutional features, "
+            "and Transformer-style attention features trained with the same marker selection logic. "
             "A LogisticRegression stacking meta-model is trained from out-of-fold base model probabilities."
         ),
     }

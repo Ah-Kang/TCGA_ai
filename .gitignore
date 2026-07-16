@@ -13,6 +13,31 @@ GSE229705_counts-raw.csv.gz
 GSE81089_readcounts_featurecounts.tsv.gz
 gencode.v44.annotation.gtf.gz
 
+# Generated model, validation, and packaging artifacts.
+*.joblib
+*_report.csv
+*_metrics.csv
+*_results.csv
+*_labels.csv
+*_input.csv
+*_matrix.csv
+*_full_matrix.csv
+*_missing_markers.csv
+*_predictions.csv
+*_summary.csv
+*_comparison.csv
+*_common_genes.csv
+*locked*manifest.json
+blind_validation_runs/
+GSE*_RAW/
+GSE*_RAW.tar
+GSE*.gz
+GSE*.xls
+GSE*.xlsx
+GSE*_filelist.txt
+GSE*_esummary.json
+changed_tracked_files.*
+
 # Keep small demo CSV files available in Streamlit Community Cloud.
 !batch_input_samples.csv
 !random_probability_test_input.csv
